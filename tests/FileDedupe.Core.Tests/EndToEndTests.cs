@@ -242,4 +242,66 @@ public sealed class EndToEndTests : IDisposable
         Assert.True(File.Exists(dupe), "copy mode must not delete the source");
         Assert.True(File.Exists(Path.Combine(_archive, "nikon", "DSC-1015.jpg")));
     }
+
+    [Fact]
+    public async Task CountFilesAsync_CountsEveryFile_ButPrunesHiddenDirectories()
+    {
+        WriteFile(@"visible\a.bin", "payload");
+        WriteFile(@"visible\b.bin", "payload");
+        WriteFile(@"visible\c.bin", "payload");
+
+        var hiddenDirectory = Path.Combine(_primary, "hidden");
+        Directory.CreateDirectory(hiddenDirectory);
+        File.WriteAllText(Path.Combine(hiddenDirectory, "inside.bin"), "payload");
+        new DirectoryInfo(hiddenDirectory).Attributes |= FileAttributes.Hidden;
+
+        var service = CreateService();
+        var reports = new List<FileCountProgress>();
+
+        var total = await service.CountFilesAsync([_primary], new SyncProgress<FileCountProgress>(reports.Add));
+
+        Assert.Equal(3, total);
+        Assert.NotEmpty(reports);
+        Assert.Equal(3, reports[^1].Count);
+    }
+
+    [Fact]
+    public async Task BuildArchivePlanAsync_ReportsThePotentialDuplicateCount_BeforeAnyHashing()
+    {
+        // Two files share a size (true duplicates) and a third is a size-only match
+        // with different content, so the size-based candidate count (3) differs from
+        // the eventual true-duplicate count (1 group of 2 files).
+        WriteFile(@"album\DSC-1015.jpg", "same-content");
+        WriteFile(@"album\DSC-1015_001.jpg", "same-content");
+        var a = Path.Combine(_primary, "a.bin");
+        var b = Path.Combine(_primary, "b.bin");
+        File.WriteAllBytes(a, Enumerable.Repeat((byte)1, 2048).ToArray());
+        File.WriteAllBytes(b, Enumerable.Repeat((byte)2, 2048).ToArray());
+
+        var service = CreateService();
+        await service.ScanAsync([_primary]);
+
+        var reports = new List<DuplicateProgress>();
+        var plan = await service.BuildArchivePlanAsync(_archive, new SyncProgress<DuplicateProgress>(reports.Add));
+
+        // The very first report must carry the full size-duplicate candidate count
+        // (all four files: two same-size pairs) with nothing hashed yet.
+        var firstReport = reports[0];
+        Assert.Equal(0, firstReport.FilesHashed);
+        Assert.Equal(4, firstReport.TotalToHash);
+
+        // Only the genuinely identical pair survives the hash comparison.
+        Assert.Equal(1, plan.DuplicateGroupCount);
+        Assert.Single(plan.Actions);
+    }
+
+    /// <summary>
+    /// Reports synchronously on the calling thread, unlike <see cref="Progress{T}"/>
+    /// which posts through a captured <see cref="SynchronizationContext"/> (or the
+    /// thread pool when none exists), so assertions on report order are not racy.
+    /// </summary>
+    private sealed class SyncProgress<T>(Action<T> callback) : IProgress<T>
+    {
+        public void Report(T value) => callback(value);
+    }
 }

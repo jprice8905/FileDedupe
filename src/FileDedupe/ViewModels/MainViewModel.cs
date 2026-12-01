@@ -56,6 +56,21 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     public partial string DuplicateSizeText { get; set; } = "0 B";
 
+    [ObservableProperty]
+    public partial int TotalFilesScanned { get; set; }
+
+    [ObservableProperty]
+    public partial int PotentialDuplicateCount { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsProgressIndeterminate { get; set; }
+
+    [ObservableProperty]
+    public partial double ProgressValue { get; set; }
+
+    [ObservableProperty]
+    public partial double ProgressMaximum { get; set; } = 1;
+
     public string MinimumFileSizeText { get; }
 
     public string ArchiveModeText { get; }
@@ -113,6 +128,11 @@ public sealed partial class MainViewModel : ObservableObject
         StatusMessage = $"Archive root set to '{folder}'.";
     }
 
+    /// <summary>
+    /// Runs the whole workflow in one go: count, scan, find duplicates, then archive
+    /// (or log a preview). The progress bar is repurposed for each phase in turn, and
+    /// <see cref="StatusMessage"/> names whichever phase is currently running.
+    /// </summary>
     [RelayCommand]
     private async Task ScanAsync()
     {
@@ -122,73 +142,119 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        await RunAsync(async () =>
-        {
-            var progress = new Progress<ScanProgress>(p =>
-                StatusMessage = $"Scanning... {p.FilesRecorded:N0} files recorded, {p.Skipped:N0} skipped. {p.CurrentDirectory}");
-
-            var summary = await _dedupeService.ScanAsync(Directories.Select(d => d.Path).ToArray(), progress);
-
-            _currentPlan = null;
-            DuplicateCount = 0;
-            DuplicateSizeText = "0 B";
-            ResultsSummary = string.Empty;
-
-            StatusMessage =
-                $"Scan complete: {summary.FilesRecorded:N0} files recorded, " +
-                $"{summary.Skipped:N0} skipped (hidden, system, or under {MinimumFileSizeText}), " +
-                $"{summary.Errors:N0} errors.";
-        });
-    }
-
-    [RelayCommand]
-    private async Task GetDuplicatesAsync()
-    {
         if (string.IsNullOrWhiteSpace(ArchiveDirectory))
         {
             await _dialogService.ShowMessageAsync("Archive directory required", "Choose an archive directory first.");
             return;
         }
 
-        if (await _dedupeService.GetFileCountAsync() == 0)
-        {
-            await _dialogService.ShowMessageAsync("Nothing scanned", "Run a scan before looking for duplicates.");
-            return;
-        }
-
         await RunAsync(async () =>
         {
-            var progress = new Progress<DuplicateProgress>(p =>
-                StatusMessage = $"Hashing {p.FilesHashed:N0} of {p.TotalToHash:N0} candidates...");
+            _currentPlan = null;
+            TotalFilesScanned = 0;
+            PotentialDuplicateCount = 0;
+            DuplicateCount = 0;
+            DuplicateSizeText = "0 B";
+            ResultsSummary = string.Empty;
 
-            var plan = await _dedupeService.BuildArchivePlanAsync(ArchiveDirectory!, progress);
+            var roots = Directories.Select(d => d.Path).ToArray();
+
+            // Phase 1: count files so the scan phase below can show determinate progress.
+            IsProgressIndeterminate = true;
+            StatusMessage = "Counting files...";
+            var totalFiles = await _dedupeService.CountFilesAsync(
+                roots,
+                new Progress<FileCountProgress>(p => StatusMessage = $"Counting files... {p.Count:N0} found"));
+
+            // Phase 2: catalogue every qualifying file.
+            IsProgressIndeterminate = false;
+            ProgressMaximum = Math.Max(totalFiles, 1);
+            ProgressValue = 0;
+
+            var summary = await _dedupeService.ScanAsync(
+                roots,
+                new Progress<ScanProgress>(p =>
+                {
+                    ProgressValue = Math.Min(p.FilesRecorded, ProgressMaximum);
+                    StatusMessage =
+                        $"Scanning... {p.FilesRecorded:N0} of {totalFiles:N0} files, {p.Skipped:N0} skipped. {p.CurrentDirectory}";
+                }));
+
+            TotalFilesScanned = summary.FilesRecorded;
+            ProgressValue = ProgressMaximum;
+
+            if (summary.FilesRecorded == 0)
+            {
+                ResultsSummary = "No files were catalogued, so there is nothing to dedupe.";
+                StatusMessage = "Done";
+                return;
+            }
+
+            // Phase 3: group by size, then hash the candidates to confirm true duplicates.
+            ProgressValue = 0;
+            ProgressMaximum = 1;
+            StatusMessage = "Deduping...";
+
+            var plan = await _dedupeService.BuildArchivePlanAsync(
+                ArchiveDirectory!,
+                new Progress<DuplicateProgress>(p =>
+                {
+                    if (p.TotalToHash > 0)
+                    {
+                        PotentialDuplicateCount = p.TotalToHash;
+                        ProgressMaximum = p.TotalToHash;
+                    }
+
+                    ProgressValue = p.FilesHashed;
+                    StatusMessage = $"Deduping... {p.FilesHashed:N0} of {p.TotalToHash:N0} candidates hashed.";
+                }));
+
             _currentPlan = plan;
-
             DuplicateCount = plan.FileCount;
             DuplicateSizeText = PreviewReportWriter.FormatSize(plan.TotalBytes);
 
             if (plan.FileCount == 0)
             {
                 ResultsSummary = "No duplicates were found.";
-                StatusMessage = "No duplicates were found.";
+                StatusMessage = "Done";
                 return;
             }
 
+            // Phase 4: either log the plan (preview) or carry it out for real.
             if (PreviewMode)
             {
-                await WritePreviewAsync(plan);
+                IsProgressIndeterminate = true;
+                StatusMessage = "Logging...";
+
+                var written = await WritePreviewAsync(plan);
+
+                IsProgressIndeterminate = false;
+                if (written)
+                {
+                    ProgressValue = ProgressMaximum;
+                    StatusMessage = "Done";
+                }
+
                 return;
             }
+
+            ProgressValue = 0;
+            ProgressMaximum = plan.FileCount;
+            StatusMessage = "Archiving...";
 
             var result = await _dedupeService.ExecuteArchivePlanAsync(
                 plan,
                 new Progress<ArchiveProgress>(p =>
-                    StatusMessage = $"Archiving {p.Completed:N0} of {p.Total:N0}... {p.CurrentFile}"));
+                {
+                    ProgressValue = p.Completed;
+                    StatusMessage = $"Archiving {p.Completed:N0} of {p.Total:N0}... {p.CurrentFile}";
+                }));
 
+            ProgressValue = ProgressMaximum;
             ResultsSummary =
                 $"Archived {result.Archived:N0} duplicate(s) totalling {PreviewReportWriter.FormatSize(result.BytesArchived)}" +
                 (result.Failed > 0 ? $"; {result.Failed:N0} failed (see the error log)." : ".");
-            StatusMessage = ResultsSummary;
+            StatusMessage = "Done";
         });
     }
 
@@ -203,7 +269,8 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    private async Task WritePreviewAsync(ArchivePlan plan)
+    /// <summary>Returns false (and leaves <see cref="StatusMessage"/> explaining why) if the user cancelled.</summary>
+    private async Task<bool> WritePreviewAsync(ArchivePlan plan)
     {
         var destination = await _dialogService.PickSaveFileAsync(
             $"filededupe-preview-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
@@ -211,15 +278,16 @@ public sealed partial class MainViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(destination))
         {
             StatusMessage = $"Preview cancelled. {plan.FileCount:N0} duplicate(s) found, nothing was written.";
-            return;
+            return false;
         }
 
         await _dedupeService.WritePreviewReportAsync(plan, ArchiveDirectory!, destination);
 
         ResultsSummary =
             $"Preview only - no files were moved. {plan.FileCount:N0} duplicate(s) in " +
-            $"{plan.DuplicateGroupCount:N0} set(s), totalling {PreviewReportWriter.FormatSize(plan.TotalBytes)}.";
-        StatusMessage = $"Preview written to '{destination}'.";
+            $"{plan.DuplicateGroupCount:N0} set(s), totalling {PreviewReportWriter.FormatSize(plan.TotalBytes)}. " +
+            $"Written to '{destination}'.";
+        return true;
     }
 
     /// <summary>

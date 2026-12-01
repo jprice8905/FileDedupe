@@ -25,9 +25,6 @@
                     Style="{StaticResource AccentButtonStyle}"
                     Command="{x:Bind ViewModel.ScanCommand}"
                     IsEnabled="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource NotConverter}}" />
-            <Button Content="Get Duplicates"
-                    Command="{x:Bind ViewModel.GetDuplicatesCommand}"
-                    IsEnabled="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource NotConverter}}" />
             <Button Content="Update File Records"
                     Command="{x:Bind ViewModel.UpdateFileRecordsCommand}"
                     IsEnabled="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource NotConverter}}" />
@@ -94,7 +91,11 @@
         <!-- Results -->
         <StackPanel Grid.Row="3" Spacing="4">
             <TextBlock FontWeight="SemiBold">
-                <Run Text="Duplicates found:" />
+                <Run Text="Files scanned:" />
+                <Run Text="{x:Bind ViewModel.TotalFilesScanned, Mode=OneWay}" />
+                <Run Text=" | Potential duplicates (by size):" />
+                <Run Text="{x:Bind ViewModel.PotentialDuplicateCount, Mode=OneWay}" />
+                <Run Text=" | Duplicates found:" />
                 <Run Text="{x:Bind ViewModel.DuplicateCount, Mode=OneWay}" />
                 <Run Text=" | Total size:" />
                 <Run Text="{x:Bind ViewModel.DuplicateSizeText, Mode=OneWay}" />
@@ -106,7 +107,10 @@
 
         <!-- Status -->
         <StackPanel Grid.Row="4" Spacing="6">
-            <ProgressBar IsIndeterminate="{x:Bind ViewModel.IsBusy, Mode=OneWay}"
+            <ProgressBar Minimum="0"
+                         Maximum="{x:Bind ViewModel.ProgressMaximum, Mode=OneWay}"
+                         Value="{x:Bind ViewModel.ProgressValue, Mode=OneWay}"
+                         IsIndeterminate="{x:Bind ViewModel.IsProgressIndeterminate, Mode=OneWay}"
                          Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
             <TextBlock Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                        TextWrapping="Wrap"
