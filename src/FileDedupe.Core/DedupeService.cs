@@ -18,6 +18,12 @@ public interface IDedupeService
 {
     DedupeSettings Settings { get; }
 
+    /// <summary>Counts files under the roots up front, so the scan can report determinate progress.</summary>
+    Task<int> CountFilesAsync(
+        IReadOnlyList<string> rootDirectories,
+        IProgress<FileCountProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+
     Task<ScanSummary> ScanAsync(
         IReadOnlyList<string> rootDirectories,
         IProgress<ScanProgress>? progress = null,
@@ -99,6 +105,12 @@ public sealed class DedupeService : IDedupeService
             new ArchiveExecutor(repository, settings, logger),
             new PreviewReportWriter());
     }
+
+    public Task<int> CountFilesAsync(
+        IReadOnlyList<string> rootDirectories,
+        IProgress<FileCountProgress>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        _scanner.CountFilesAsync(rootDirectories, progress, cancellationToken);
 
     public Task<ScanSummary> ScanAsync(
         IReadOnlyList<string> rootDirectories,

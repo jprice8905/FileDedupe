@@ -39,10 +39,15 @@ ARM64 is supported with `-r win-arm64`.
 1. **Add Directory** — pick directories to scan. The **first one added is the primary**
    and its files are preferred as keepers. Directories are scanned in the order added.
 2. **Add Archive Directory** — pick the archive root that duplicates move into.
-3. **Scan** — catalogues every qualifying file into SQLite.
-4. **Get Duplicates** — groups by size, hashes the candidates with MD5, and archives the
-   duplicates (or writes a preview report if **Preview mode** is ticked).
-5. **Update File Records** — deletes every row with status `86` (archived).
+3. **Scan** — runs the whole workflow in one go: counts the files under the selected
+   roots, catalogues every qualifying one into SQLite, groups them by size, hashes the
+   candidates with MD5, and then archives the duplicates (or writes a preview report if
+   **Preview mode** is ticked). The progress bar and status text track whichever phase
+   is currently running — *Counting files...*, *Scanning...*, *Deduping...*,
+   *Archiving...* or *Logging...* — and finish with *Done*. The number of files
+   scanned and the number of potential duplicates found by size alone (before hashing
+   confirms which are true duplicates) are both shown once the scan completes.
+4. **Update File Records** — deletes every row with status `86` (archived).
 
 ## Which copy is kept
 

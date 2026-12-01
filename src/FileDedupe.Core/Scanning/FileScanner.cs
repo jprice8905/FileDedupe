@@ -8,6 +8,16 @@ namespace FileDedupe.Core.Scanning;
 public interface IFileScanner
 {
     /// <summary>
+    /// Walks the supplied roots purely to count files, without opening or recording
+    /// any of them. Used up front to give the subsequent scan a known total so its
+    /// progress can be reported as a determinate percentage.
+    /// </summary>
+    Task<int> CountFilesAsync(
+        IReadOnlyList<string> rootDirectories,
+        IProgress<FileCountProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Catalogues every qualifying file under the supplied roots, in the order given.
     /// The first root becomes the primary. Existing catalogue content is cleared first.
     /// </summary>
@@ -16,6 +26,8 @@ public interface IFileScanner
         IProgress<ScanProgress>? progress = null,
         CancellationToken cancellationToken = default);
 }
+
+public sealed record FileCountProgress(int Count, string CurrentDirectory);
 
 public sealed record ScanProgress(string CurrentDirectory, int FilesRecorded, int Skipped, int Errors);
 
@@ -41,6 +53,35 @@ public sealed class FileScanner : IFileScanner
         _repository = repository;
         _settings = settings;
         _logger = logger;
+    }
+
+    public Task<int> CountFilesAsync(
+        IReadOnlyList<string> rootDirectories,
+        IProgress<FileCountProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rootDirectories);
+
+        return Task.Run(() =>
+        {
+            var total = 0;
+
+            foreach (var rootDirectory in rootDirectories)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                foreach (var directory in EnumerateDirectories(rootDirectory, () => { }))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    total += EnumerateFilesSafely(directory, () => { }).Count();
+                    progress?.Report(new FileCountProgress(total, directory));
+                }
+            }
+
+            progress?.Report(new FileCountProgress(total, string.Empty));
+            return total;
+        }, cancellationToken);
     }
 
     public async Task<ScanSummary> ScanAsync(

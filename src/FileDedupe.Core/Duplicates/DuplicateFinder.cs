@@ -45,6 +45,10 @@ public sealed class DuplicateFinder : IDuplicateFinder
             return groups;
         }
 
+        // Reported immediately, before any hashing, so the UI can show how many
+        // potential duplicates (by size alone) exist right after the scan completes.
+        progress?.Report(new DuplicateProgress(0, candidates.Count, 0));
+
         var hashed = 0;
         var computedHashes = new List<(long Id, string Hash)>();
 
